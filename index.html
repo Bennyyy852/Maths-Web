@@ -1,0 +1,853 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Algebra Practice — Generator</title>
+  <style>
+    body { font-family: system-ui, sans-serif; padding: 1rem; line-height: 1.4; font-size: 24px; }
+    header { display: flex; align-items: center; gap: 1rem; margin-bottom: 1rem; }
+    #score { background: #eef; padding: .25rem .5rem; border-radius: .25rem; }
+    .controls { display: flex; gap: .5rem; flex-wrap: wrap; }
+    .qcard { border: 1px solid #ddd; border-radius: .5rem; padding: .75rem; margin-bottom: .75rem; }
+    .prompt { font-weight: 600; margin-bottom: .5rem;}
+    .feedback { margin-left: .5rem; }
+    .correct { color: #0a7d00; }
+    .wrong { color: #b00020; }
+    .meta { color: #666; font-size: .9rem; }
+	.meta .solution-body { margin-top: .25rem; }
+    .grid { display: grid; grid-template-columns: 1fr auto auto; gap: .5rem; align-items: center; }
+    .grid input[type="text"] { width: 100%; }
+    .type-badge { font-size: .8rem; background: #f6f6f6; border-radius: .25rem; padding: .1rem .4rem; }
+    .frac { display: inline-block; vertical-align: middle; text-align: center; }
+    .frac .num { display: block; padding: 0 0.25rem; }
+    .frac .bar { display: block; border-top: 2px solid #000; margin: 0.1rem 0; }
+    .frac .den { display: block; padding: 0 0.25rem; }
+    .mono { white-space: nowrap; }
+    .type-boxes { display: grid; grid-template-columns: 1fr 1fr; gap: .25rem .75rem; }
+    .type-boxes label { user-select: none; }
+	.math { font-style: italic; }
+	/* On‑screen keyboard: 4 columns x auto rows */
+	.kbd {
+	  display: grid;
+	  grid-template-columns: repeat(4, minmax(48px, 1fr));
+	  grid-auto-rows: 48px;
+	  gap: .4rem;
+	  margin-top: .6rem;
+	}
+	.kbd button {
+	  font-size: 20px;
+	  padding: .35rem .25rem;
+	  border: 1px solid #bbb;
+	  border-radius: .35rem;
+	  background: #fafafa;
+	  cursor: pointer;
+	}
+	.kbd button:active { background: #eee; }
+
+	/* Spans */
+	.kbd .colspan-2 { grid-column: span 2; }      /* 2×1 */
+	.kbd .rowspan-2 { grid-row: span 2; }          /* 1×2 */
+
+	/* Make tall keys fill the two rows nicely */
+	.kbd .rowspan-2 { height: 100%; }
+
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Algebra Practice — Generator</h1>
+    <div id="score">Score: 0</div>
+  </header>
+
+  <section class="controls">
+    <label>
+      Count:
+      <input type="number" id="count" min="1" max="10" value="1" />
+    </label>
+    <label>Types:</label>
+    <div id="type-boxes" class="type-boxes">
+      <label><input type="checkbox" name="qtype" value="likeTerms" checked /> Combine like terms</label>
+      <label><input type="checkbox" name="qtype" value="expand" checked /> Expand brackets</label>
+      <label><input type="checkbox" name="qtype" value="evaluate" checked /> Evaluate (substitute)</label>
+      <label><input type="checkbox" name="qtype" value="subsMulti" checked /> Substitute (multi‑var)</label>
+      <label><input type="checkbox" name="qtype" value="subsFracPow" checked /> Substitute (fraction/power)</label>
+      <label><input type="checkbox" name="qtype" value="powers" checked /> Powers/products/quotients</label>
+      <label><input type="checkbox" name="qtype" value="equations" checked /> Linear Equations</label>
+    </div>
+    <button id="generate">Generate</button>
+    <button id="reset">Reset Score</button>
+	<button id="unselect">Unselect All</button>
+
+  </section>
+
+  <main id="questions"></main>
+
+  <script src="https://cdn.jsdelivr.net/npm/expr-eval@2.0.2/dist/bundle.min.js"></script>
+  <script>
+    // Utility functions
+    const rand = (a, b) => Math.floor(Math.random() * (b - a + 1)) + a;
+    const choice = (arr) => arr[rand(0, arr.length - 1)];
+
+    // Score management
+    let score = 0;
+    const scoreEl = document.getElementById('score');
+    function updateScore(delta) {
+      score += delta;
+      scoreEl.textContent = 'Score: ' + score;
+    }
+
+    // Text processing
+    function canon(str) {
+      return str.replace(/\s+/g, '').replace(/\u2212/g, '-');
+    }
+
+    function evalNumeric(expr) {
+      try {
+        if (window.exprEval) {
+          const Parser = window.exprEval.Parser;
+          return new Parser().evaluate(expr);
+        }
+        return parseFloat(expr);
+      } catch {
+        return NaN;
+      }
+    }
+
+	// Caret insertion helper for the on-screen keyboard
+	function insertAtCaret(input, text, caretShift = 0) {
+	  const start = input.selectionStart ?? input.value.length;
+	  const end = input.selectionEnd ?? input.value.length;
+	  const before = input.value.slice(0, start);
+	  const after = input.value.slice(end);
+	  input.value = before + text + after;
+	  const newPos = start + text.length + caretShift;
+	  input.focus();
+	  input.setSelectionRange(newPos, newPos);
+	}
+
+
+    // Algebraic formatting
+    function formatCoeff(coeff, v) {
+      if (coeff === 0) return '';
+      if (!v) return String(coeff);
+      if (coeff === 1) return v;
+      if (coeff === -1) return '-' + v;
+      return coeff + v;
+    }
+
+    function formatTermWithSign(coeff, v) {
+      const core = formatCoeff(Math.abs(coeff), v);
+      return (coeff >= 0 ? '+' : '-') + core;
+    }
+
+    function buildLinear(coeffVar, v, constant) {
+      const parts = [];
+      const lead = formatCoeff(coeffVar, v);
+      if (lead) parts.push(lead);
+      if (constant !== 0) {
+        const signConst = (constant >= 0 ? '+' : '-') + Math.abs(constant);
+        parts.push(signConst);
+      }
+      if (parts.length === 0) return '0';
+      return parts.join('');
+    }
+
+	// --- New condensed product helpers (inserted here) ---
+	function coeffVar(coeff, v) {
+	  if (coeff === 0) return '0';
+	  if (coeff === 1) return v;
+	  if (coeff === -1) return '-' + v;
+	  return `${coeff}${v}`;
+	}
+	function coeffVars(coeff, vars) {
+	  if (!vars || vars.length === 0) return String(coeff);
+	  const letters = vars.join('');
+	  if (coeff === 1) return letters;
+	  if (coeff === -1) return '-' + letters;
+	  return `${coeff}${letters}`;
+	}
+	// --- End new helpers ---
+
+
+	function showCoeffVar(coeff, v) {
+	  if (coeff === 1) return v;
+	  if (coeff === -1) return '-' + v;
+	  return `${coeff}${v}`;
+	}
+	
+	function showSum(a, b) {
+	  return `${a} ${b>=0?'+':'-'} ${Math.abs(b)}`;
+	}
+
+
+
+    // HTML helpers
+    function htmlFraction(numeratorHTML, denominatorHTML) {
+      return `<span class="frac"><span class="num">${numeratorHTML}</span><span class="bar"></span><span class="den">${denominatorHTML}</span></span>`;
+    }
+
+    function htmlSignedMonomial(coeff, v, p) {
+      if (!v) return String(coeff);
+      const varPart = p === 1 ? v : `${v}<sup>${p}</sup>`;
+      if (coeff === 1) return varPart;
+      if (coeff === -1) return `-${varPart}`;
+      return `${coeff}${varPart}`;
+    }
+
+    function supVar(sym, pow) {
+      return pow === 1 ? sym : `${sym}<sup>${pow}</sup>`;
+    }
+
+    // Symbol pools
+    const MAIN_VARS = ['x','y','z','a','b','g','h','k'];
+    const PARAM_VARS = ['a','b','c','d','e','f','g','h','k','m','n','p','q','r','s','t','u','v','w','x','y','z'];
+
+    function pickDistinct(k, pool) {
+      const copy = pool.slice();
+      const out = [];
+      while (out.length < k && copy.length) {
+        const idx = rand(0, copy.length - 1);
+        out.push(copy.splice(idx, 1)[0]);
+      }
+      return out;
+    }
+
+	function genLikeTerms() {
+	  const vars = ['x','y','a','b','m','n','p','q','r'];
+	  const v = choice(vars);
+	  const a = choice([1,2,3,4,5,6,7,8,9]) * choice([1,-1]);
+	  const b = choice([1,2,3,4,5,6,7,8,9]) * choice([1,-1]);
+	  const c = rand(-9, 9);
+
+	  const t1 = formatCoeff(a, v);
+	  const t2 = formatTermWithSign(b, v);
+	  const t3 = c !== 0 ? ((c >= 0 ? '+' : '-') + Math.abs(c)) : '';
+
+	  let promptExpr = (t1 || '') + t2 + t3;
+	  if (!t1) promptExpr = promptExpr.replace(/^\+/, '');
+	  if (!promptExpr) promptExpr = '0';
+
+	  const prompt = `Simplify: ${promptExpr}`;
+	  const coeff = a + b;
+	  const expected = buildLinear(coeff, v, c);
+	  const check = (user) => canon(user) === canon(expected);
+
+	  const coeffSum = a + b;
+	  const likeTerm = showCoeffVar(coeffSum, v);
+
+	  const line1 = `${t1 || '0'} ${t2}${c!==0 ? (c>0?` + ${c}`:` ${c}`) : ''}`
+		.replace(/^\+/, '')
+		.replace(/\+\s+-/g, '- ')
+		.trim();
+
+	  const line2 = `( ${showSum(a, b)} )${v}${c!==0 ? (c>0?` + ${c}`:` ${c}`) : ''}`;
+
+		const coeffSum2 = a + b;
+		let finalLine;
+		if (coeffSum2 === 0) {
+		  // Only the constant remains
+		  finalLine = c === 0 ? '0' : `${c}`;
+		} else {
+		  finalLine = showCoeffVar(coeffSum2, v) + (c!==0 ? (c>0?` + ${c}`:` ${c}`) : '');
+		}
+		finalLine = finalLine.replace(/\s+/g,' ').trim();
+		const finalUnder = `<span style="text-decoration: underline; text-decoration-style: double;">${finalLine}</span>`;
+
+	  const solution = [
+		line1,
+		`= ${line2}`,
+		`= ${finalUnder}`
+	  ].join('<br>');
+
+	  return { prompt, type: 'Like Terms', expected, check, solution };
+	}
+	function genExpand() {
+	  const v = choice(['x','y','a','m']);
+	  const k = rand(2,5) * choice([1,-1]);
+	  const a = rand(1,5) * choice([1,-1]);
+	  const b = rand(-6,6);
+	  const c = rand(1,5) * choice([1,-1]);
+	  const d = rand(-6,6);
+	  const sign = choice(['+','-']);
+
+	  const leftInner = buildLinear(a, v, b);
+	  const rightInner = buildLinear(c, v, d).replace(/^\+/, '');
+	  const prompt = `Simplify: ${k}(${leftInner}) ${sign} (${rightInner})`;
+
+	  const av = k*a;
+	  const kb = k*b;
+	  const cv = (sign === '+') ? c : -c;
+	  const d2 = (sign === '+') ? d : -d;
+
+	  const coeff = av + cv;
+	  const constTerm = kb + d2;
+	  
+	  // Distribute each bracket into parts
+		const distLeftVar = av;            // k * a
+		const distLeftConst = kb;          // k * b
+		const distRightVar = cv;           // sign-adjusted c
+		const distRightConst = d2;         // sign-adjusted d
+
+		// Line 2: show only nonzero distributed terms, in the natural reading order
+		const partsLine2 = [];
+		// left bracket terms
+		partsLine2.push(showCoeffVar(distLeftVar, v));
+		if (distLeftConst !== 0) partsLine2.push((distLeftConst > 0 ? `+ ${distLeftConst}` : `${distLeftConst}`));
+		// right bracket terms
+		partsLine2.push((distRightVar >= 0 ? '+ ' : '- ') + showCoeffVar(Math.abs(distRightVar), v));
+		if (distRightConst !== 0) partsLine2.push((distRightConst > 0 ? `+ ${distRightConst}` : `${distRightConst}`));
+		const line2 = partsLine2.join(' ').replace(/\s+/g, ' ').trim();
+
+		// Line 3: group variable terms then constants, still hiding zeros and 1x
+		const partsLine3 = [];
+		// variables grouped but still shown separately
+		partsLine3.push(showCoeffVar(distLeftVar, v));
+		partsLine3.push((distRightVar >= 0 ? ' + ' : ' - ') + showCoeffVar(Math.abs(distRightVar), v));
+		// constants grouped
+		const constPieces = [];
+		if (distLeftConst !== 0) constPieces.push(distLeftConst);
+		if (distRightConst !== 0) constPieces.push(distRightConst);
+		if (constPieces.length) {
+		  const constStr = constPieces.map((c,i) => c >= 0 && i>0 ? `+ ${c}` : `${c}`).join(' ');
+		  partsLine3.push((constStr.startsWith('-') ? ' ' : ' ') + constStr);
+		}
+		const line3 = partsLine3.join('').replace(/\s+/g, ' ').trim();
+
+		// Final simplified line with double underline
+		const finalVar = showCoeffVar(coeff, v);
+		const finalLinePlain = finalVar + (constTerm === 0 ? '' : (constTerm > 0 ? ` + ${constTerm}` : ` ${constTerm}`));
+		const finalUnder = `<span style="text-decoration: underline; text-decoration-style: double;">${finalLinePlain}</span>`;
+
+		// Build solution
+		const solution = [
+		  `${k}(${leftInner}) ${sign} (${rightInner})`,
+		  `= ${line2}`,
+		  `= ${line3}`,
+		  `= ${finalUnder}`
+		].join('<br>');
+
+			  
+
+	  return { prompt, type: 'Expand', expected, check, solution };
+	}
+
+    function genEvaluate() {
+      const v = choice(MAIN_VARS);
+      const a = rand(1,6);
+      const b = rand(-6,6);
+      const c = rand(1,6);
+      const d = rand(-6,6);
+      const val = rand(-5,7);
+      
+      const left = buildLinear(a, v, b);
+      const right = buildLinear(c, v, -d).replace(/^\+/, '');
+      const prompt = `Evaluate: 2(${left}) - (${right}) at ${v} = ${val}`;
+      const expectedVal = 2*(a*val + b) - (c*val - d);
+      
+      const check = (user) => {
+        const num = evalNumeric(user);
+        return Number.isFinite(num) && Math.abs(num - expectedVal) < 1e-9;
+      };
+      const symbolic = `2(${a}${v} ${b>=0?'+':''}${b}) - (${c}${v} ${(-d)>=0?'+':''}${-d})`;
+	  const substituted = `2(${a}·${val} ${b>=0?'+':''}${b}) - (${c}·${val} ${(-d)>=0?'+':''}${-d})`;
+	  const solution = `Expression: ${symbolic}.<br>Substitute ${v}=${val}: ${substituted}.<br>= 2(${a*val + b}) - (${c*val - d}) = ${expectedVal}.`;
+
+	  return { prompt, type: 'Evaluate', expected: String(expectedVal), check, solution };
+    }
+	
+	// Join factors with ×, wrap negative numeric factors in (..)
+	function mul(...factors) {
+	  const fmt = (f) => {
+		// variables like y, g, y−g should pass as-is
+		if (typeof f === 'string') return f;
+		// numbers: wrap negatives in parentheses
+		if (typeof f === 'number') return f < 0 ? `(${f})` : String(f);
+		return String(f);
+	  };
+	  return factors.map(fmt).join(' × ');
+	}
+	
+	function genSubsMulti() {
+	  const [v1, v2] = pickDistinct(2, MAIN_VARS);
+
+	  // Coefficients
+	  const a = rand(-5,5) || 1;
+	  const b = rand(-5,5) || -2;
+	  const c = rand(-4,4) || 3;
+	  const e = rand(-3,3) || 2; // product coefficient
+
+	  // Values
+	  const val1 = rand(-6,6);
+	  const val2 = rand(-6,6);
+
+	  // Term 1: a*v1 -> "-3x", "x", "-x"
+	  const t1 = a === 0 ? '' : coeffVar(a, v1);
+
+	  // Term 2: b*v2 -> "-k", "3y"
+	  const t2 = b === 0 ? '' : coeffVar(b, v2);
+
+	  // Term 3: c*(v1 - v2)
+	  // Rules:
+	  //   c > 0: "3(a - y)"
+	  //   c < 0: "(-3)(a - y)"
+	  //   c = 1: "(a - y)"  (hide 1)
+	  //   c = -1: "(-1)(a - y)" (keep -1 because removing it would flip the binomial if merged)
+	  const binom = `${v1} - ${v2}`;
+	  let t3 = '';
+	  if (c !== 0) {
+		if (c === 1) {
+		  t3 = `(${binom})`;
+		} else if (c === -1) {
+		  t3 = `(${c})(${binom})`;
+		} else if (c < 0) {
+		  t3 = `(${c})(${binom})`;
+		} else {
+		  t3 = `${c}(${binom})`;
+		}
+	  }
+
+	  // Term 4: e*v1*v2 -> "-2za", "-za", "za"
+	  const t4 = e === 0 ? '' : coeffVars(e, [v1, v2]);
+
+	  // Join with " + " and then clean "+ -" into "- "
+	  // Also remove "+ +" if it would occur (defensive)
+	  let expr = [t1, t2, t3, t4].filter(Boolean).join(' + ');
+	  expr = expr.replace(/\+\s+-/g, '- ').replace(/\+\s+\+/g, '+ ');
+
+	  const prompt = `Evaluate: ${expr} at ${v1} = ${val1}, ${v2} = ${val2}`;
+
+	  // Expected value
+	  const expectedVal = (a*val1) + (b*val2) + c*(val1 - val2) + e*(val1*val2);
+
+	  const check = (user) => {
+		const num = evalNumeric(user);
+		return Number.isFinite(num) && Math.abs(num - expectedVal) < 1e-9;
+	  };
+	  const symbolic = `${t1 || '0'}${t2? ' + '+t2 : ''}${t3? ' + '+t3 : ''}${t4? ' + '+t4 : ''}`.replace(/\s+\+/g,' +').trim();
+	  const substituted =
+	    `${a}·${v1} ${b>=0?'+':''}${b}·${v2} ${c>=0?'+':''}${c}(${v1}-${v2}) ${e>=0?'+':''}${e}·${v1}${v2} at ${v1}=${val1}, ${v2}=${val2}`;
+	  const parts =
+	    `${a}·${val1}=${a*val1}, ${b}·${val2}=${b*val2}, ${c}(${val1}-${val2})=${c*(val1-val2)}, ${e}·${val1}·${val2}=${e*(val1*val2)}`;
+	  const solution = `Expression: ${symbolic}.<br>Substitute: ${substituted}.<br>Compute parts: ${parts}.<br>Sum: ${expectedVal}.`;
+
+
+	  return { prompt, type: 'Substitute', expected: String(expectedVal), check, solution };
+	}
+
+
+
+	function genSubsFracPow() {
+	  for (let tries = 0; tries < 20; tries++) {
+		const outVar = choice(MAIN_VARS);
+		const params = pickDistinct(2, PARAM_VARS.filter(s => s !== outVar));
+		const [p1, p2] = params;
+
+		const A = rand(-4,4) || 1;
+		const B = rand(-4,4) || -2;
+		const C = rand(-9,9);
+		const D = choice([2,3,4,5,6,8,9]);
+		const r = rand(1,3);
+		const s = rand(1,3);
+
+		const v1 = rand(-4,4);
+		const v2 = rand(-4,4);
+
+		const numerator = A*Math.pow(v1, r) + B*Math.pow(v2, s) + C;
+		const value = numerator / D;
+
+		if (Math.abs(value - Math.round(value)) > 1e-9) continue;
+
+		const t1 = A === 1 ? supVar(p1, r) : (A === -1 ? `-${supVar(p1, r)}` : `${A}${supVar(p1, r)}`);
+		const t2Core = B === 1 ? supVar(p2, s) : (B === -1 ? `-${supVar(p2, s)}` : `${B}${supVar(p2, s)}`);
+		const t2 = B >= 0 ? `+${t2Core}` : `${t2Core}`;
+		const t3 = C === 0 ? '' : (C > 0 ? `+${C}` : `${C}`);
+
+		const numeratorHTML = `<span class="mono">${t1}${t2}${t3}</span>`;
+		const denominatorHTML = `<span class="mono">${D}</span>`;
+		const leftHTML = `${outVar} = ${htmlFraction(numeratorHTML, denominatorHTML)}`;
+		const prompt = `Solve for ${outVar} when ${p1} = ${v1}, ${p2} = ${v2}: ${leftHTML}`;
+
+		const expectedVal = Math.round(value);
+
+		const numStr = `${A}·${p1}^${r} ${B>=0?'+':''}${B}·${p2}^${s} ${C>=0?'+':''}${C}`;
+		const subStr = `${A}·(${v1})^${r} ${B>=0?'+':''}${B}·(${v2})^${s} ${C>=0?'+':''}${C}`;
+		const solution = `${outVar} = (${numStr})/${D}.<br>Substitute: (${subStr})/${D}.<br>Compute numerator: ${numerator}. Then ÷ ${D} = ${expectedVal}.`;
+
+		const check = (user) => {
+		  const num = evalNumeric(user);
+		  return Number.isFinite(num) && Math.abs(num - expectedVal) < 1e-9;
+		};
+
+		return { prompt, type: 'Substitute', expected: String(expectedVal), check, solution };
+	  }
+
+	  // Fallback if no neat case found after tries
+	  return genSubsFracPow();
+	}
+
+
+    function genPowers() {
+      const v = choice(['x','y','m','n']);
+      const pickCoeff = () => choice([-1,1]) * rand(1,9);
+      
+      for (let tries = 0; tries < 12; tries++) {
+        const a = pickCoeff();
+        const b = pickCoeff();
+        const c = pickCoeff();
+        const m = rand(1,3);
+        const n = rand(1,3);
+        const p = rand(1,3);
+        
+        const num1 = htmlSignedMonomial(a, v, m);
+        const num2 = htmlSignedMonomial(b, v, n);
+        const numeratorHTML = `<span class="mono">(${num1})(${num2})</span>`;
+        const denominatorHTML = `<span class="mono">(${htmlSignedMonomial(c, v, p)})</span>`;
+        const prompt = `Simplify: ${htmlFraction(numeratorHTML, denominatorHTML)}`;
+        
+        const coeff = (a * b) / c;
+        if (!Number.isInteger(coeff)) continue;
+        
+        const power = m + n - p;
+        let expectedPlain;
+        if (power === 0) {
+          expectedPlain = String(coeff);
+        } else if (power === 1) {
+          expectedPlain = coeff === 1 ? v : (coeff === -1 ? `-${v}` : `${coeff}${v}`);
+        } else {
+          expectedPlain = coeff === 1 ? `${v}^${power}` : (coeff === -1 ? `-${v}^${power}` : `${coeff}${v}^${power}`);
+        }
+        
+        const check = (user) => canon(user) === canon(expectedPlain);
+		const solution =
+		  `Use laws: a^m·a^n = a^{m+n}, and division subtracts exponents.<br>` +
+		  `Coefficients: (${a})·(${b})/(${c}) = ${a*b}/${c} = ${coeff}.<br>` +
+		  `Powers: ${v}^${m}·${v}^${n}/${v}^${p} = ${v}^{${m}+${n}-${p}} = ${power===0?'1':v+'^'+power}.<br>` +
+		  `Result: ${expectedPlain}.`;
+
+		return { prompt, type: 'Powers', expected: expectedPlain, check, solution };
+      }
+      
+      // Fallback if no neat result found
+      return genPowers();
+    }
+
+    function genEquation() {
+      const variant = choice([1,2]);
+      if (variant === 1) {
+        const a = choice([2,3,4,5,6]) * choice([1,-1]);
+        const b = rand(-10,10);
+        const x = rand(-6,6);
+        const c = a*x + b;
+        const left = buildLinear(a, 'x', b);
+        const prompt = `Solve for x: ${left} = ${c}`;
+        const check = (user) => Number.isFinite(evalNumeric(user)) && Math.abs(evalNumeric(user) - x) < 1e-9;
+        const solution =
+		  `Solve ${left} = ${c}.<br>` +
+		  `Move constant: ${a}x = ${c} ${b>=0?'-':''}${Math.abs(b)} = ${a*x}.<br>` +
+		  `Divide by ${a}: x = ${a*x}/${a} = ${x}.`;
+		
+		return { prompt, type: 'Equation', expected: String(x), check, solution };
+
+      } else {
+        const e = choice([2,3,4,5]) * choice([1,-1]);
+        const x = rand(-5,5);
+        const d = rand(-10,10);
+        const f = d - e*x;
+        const left = buildLinear(-e, 'x', d);
+        const prompt = `Solve for x: ${left} = ${f}`;
+        const check = (user) => Number.isFinite(evalNumeric(user)) && Math.abs(evalNumeric(user) - x) < 1e-9;
+		const solution =
+		  `Solve ${left} = ${f}.<br>` +
+		  `Move constant: ${-e}x = ${f} ${d>=0?'-':''}${Math.abs(d)} = ${-e*x}.<br>` +
+		  `Divide by ${-e}: x = ${-e*x}/${-e} = ${x}.`;
+		
+		return { prompt, type: 'Equation', expected: String(x), check, solution };
+     }
+    }
+
+    // Generator registry
+    const generators = {
+      likeTerms: genLikeTerms,
+      expand: genExpand,
+      evaluate: genEvaluate,
+      subsMulti: genSubsMulti,
+      subsFracPow: genSubsFracPow,
+      powers: genPowers,
+      equations: genEquation,
+    };
+	
+	function keyboardButtonsFor(q) {
+	  return [
+		// Row 1
+		{label:'^'}, {label:'a/b', val:'( )/( )', shift:-4}, {label:'*'}, {label:'⟵', val:'BACK'},
+		// Row 2
+		{label:'7'}, {label:'8'}, {label:'9'}, {label:'-'},
+		// Row 3
+		{label:'4'}, {label:'5'}, {label:'6'}, {label:'+'},
+		// Row 4
+		{label:'1'}, {label:'2'}, {label:'3'}, {label:'Enter', val:'ENTER', cls:'rowspan-2'},
+		// Row 5
+		{label:'0', cls:'colspan-2'}, /* visually occupies two cells */ {label:'.'}
+	  ];
+	}
+		
+	function buildKeyboard(q, inputEl) {
+	  const layout = keyboardButtonsFor(q);
+	  const wrap = document.createElement('div');
+	  wrap.className = 'kbd';
+
+	  function addBtn(spec) {
+		const { label, val = label, cls = '', shift = 0 } = spec;
+		const btn = document.createElement('button');
+		btn.type = 'button';
+		btn.textContent = label;
+		if (cls) btn.className = cls;
+
+		btn.addEventListener('click', () => {
+		  // Backspace
+		  if (val === 'BACK') {
+			const start = inputEl.selectionStart ?? inputEl.value.length;
+			const end = inputEl.selectionEnd ?? inputEl.value.length;
+			if (start > 0) {
+			  inputEl.value = inputEl.value.slice(0, start - 1) + inputEl.value.slice(end);
+			  const newPos = start - 1;
+			  inputEl.focus();
+			  inputEl.setSelectionRange(newPos, newPos);
+			} else {
+			  inputEl.focus();
+			}
+			return;
+		  }
+
+		  // Clear (only if you add a CLEAR key)
+		  if (val === 'CLEAR') {
+			inputEl.value = '';
+			inputEl.focus();
+			return;
+		  }
+
+		  // Enter submits this card
+		  if (val === 'ENTER') {
+			const checkBtn = wrap.parentElement.querySelector('.check');
+			if (checkBtn && !checkBtn.disabled) checkBtn.click();
+			return;
+		  }
+		// Special: a/b key inserts smart fraction
+		if (label === 'a/b') {
+		  smartFractionInsert(inputEl);
+		  return;
+		}
+
+		  // Default: insert text at caret
+		  insertAtCaret(inputEl, val, shift);
+		});
+		
+		function smartFractionInsert(input) {
+		  const start = input.selectionStart ?? input.value.length;
+		  const end = input.selectionEnd ?? input.value.length;
+		  const val = input.value;
+
+		  // If there's a selection: wrap it as selection/ and place caret after '/'
+		  if (end > start) {
+			const sel = val.slice(start, end);
+			const before = val.slice(0, start);
+			const after = val.slice(end);
+			input.value = before + sel + '/' + after;
+			const pos = (before + sel + '/').length;
+			input.focus();
+			input.setSelectionRange(pos, pos);
+			return;
+		  }
+
+		  // No selection: capture previous token (number, letters, or ')')
+		  const left = val.slice(0, start);
+		  const right = val.slice(start);
+		  const numMatch = left.match(/(\d+(?:\.\d+)?)\s*$/);
+		  const varMatch = left.match(/([a-zA-Z]+)\s*$/);
+		  const parenMatch = left.match(/(\))\s*$/);
+
+		  let tokenStart = start;
+		  if (numMatch) tokenStart = start - numMatch[0].trimEnd().length;
+		  else if (varMatch) tokenStart = start - varMatch[0].trimEnd().length;
+		  else if (parenMatch) tokenStart = start - parenMatch[0].trimEnd().length;
+
+		  const before = val.slice(0, tokenStart);
+		  const token = val.slice(tokenStart, start);
+		  input.value = before + token + '/' + right;
+
+		  const pos = (before + token + '/').length;
+		  input.focus();
+		  input.setSelectionRange(pos, pos);
+		}
+
+
+		wrap.appendChild(btn);
+	  }
+
+	  layout.forEach(addBtn);
+	  return wrap;
+	}
+
+
+    // UI functions
+    function buildCard(q, idx) {
+      const card = document.createElement('div');
+      card.className = 'qcard';
+      const id = 'q-' + idx;
+      
+	card.innerHTML = `
+	  <div class="prompt">
+		<span class="type-badge">${q.type}</span>
+		${q.prompt}
+	  </div>
+	  <div class="grid">
+		<input id="${id}" type="text" inputmode="text" autocomplete="off" required />
+		<button class="check">Check</button>
+		<span class="feedback" id="${id}-fb" aria-live="polite"></span>
+	  </div>
+	  <div class="meta" id="${id}-meta" hidden>
+		Answer: <span class="expected"></span>
+	  </div>
+	  <div class="meta" id="${id}-sol" hidden>
+		<div><strong>Solution</strong></div>
+		<div class="solution-body"></div>
+	  </div>
+	`;
+
+      
+      const input = card.querySelector('#' + id);
+      const btn = card.querySelector('.check');
+      const fb = card.querySelector('#' + id + '-fb');
+      const meta = card.querySelector('#' + id + '-meta');
+      const expectedSpan = card.querySelector('.expected');
+      const solBox = card.querySelector('#' + id + '-sol');
+	  const solBody = card.querySelector('.solution-body');
+
+      // Set answer display
+      if (q.type === 'Powers') {
+        const m = q.expected.match(/^(\-?\d+)([a-z])\^(\d+)$/);
+        const k = q.expected.match(/^(\-?\d+)([a-z])$/);
+        if (m) {
+            expectedSpan.innerHTML = `${m[1]}${m[2]}<sup>${m[3]}</sup>`;
+        } else {
+			expectedSpan.innerHTML = `<span style="text-decoration: underline; text-decoration-style: double;">${q.expected}</span>`;
+
+        }
+	  } else {
+		  expectedSpan.innerHTML = `<span style="text-decoration: underline; text-decoration-style: double;">${q.expected}</span>`;
+	  }
+
+      
+	// Attach on-screen keyboard under the grid row
+	const kb = buildKeyboard(q, input);
+	card.appendChild(kb);
+
+	  
+      // Event handler
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        if (input.disabled) return;
+        
+        const user = input.value.trim();
+        if (!user) {
+          fb.textContent = 'Please enter an answer.';
+          fb.className = 'feedback wrong';
+          return;
+        }
+        
+        const ok = q.check(user);
+        if (ok) {
+          updateScore(+1);
+          fb.textContent = 'Correct!';
+          fb.className = 'feedback correct';
+        } else {
+          updateScore(-1);
+          fb.textContent = 'Wrong.';
+          fb.className = 'feedback wrong';
+        }
+        
+        input.disabled = true;
+        btn.disabled = true;
+        meta.hidden = false;
+		solBody.innerHTML = q.solution || 'Worked steps unavailable for this item.';
+		solBox.hidden = false;
+
+      });
+      
+      return card;
+    }
+
+    function generateSet() {
+      const container = document.getElementById('questions');
+      container.innerHTML = '';
+      
+      const raw = parseInt(document.getElementById('count').value || '1', 10);
+      const count = Math.max(1, Math.min(10, isNaN(raw) ? 1 : raw));
+      
+      const checked = Array.from(document.querySelectorAll('#type-boxes input[name="qtype"]:checked'))
+                           .map(el => el.value);
+      
+      let pool = checked.length ? checked : Object.keys(generators);
+	  pool = pool.filter(k => typeof generators[k] === 'function');
+	  if (pool.length === 0) pool = Object.keys(generators);
+			 
+      for (let i = 0; i < count; i++) {
+		  try {
+			const t = choice(pool);
+			const gen = generators[t];
+			const q = gen();
+			container.appendChild(buildCard(q, i));
+		  } catch (err) {
+			console.error('Generation error:', err);
+			// Fallback to likeTerms if a generator fails
+			try {
+			  const q = generators.likeTerms();
+			  container.appendChild(buildCard(q, i));
+			} catch {}
+		  }
+	  }
+
+    }
+
+	// Event listeners
+	document.getElementById('generate').addEventListener('click', generateSet);
+	document.getElementById('reset').addEventListener('click', () => {
+	  score = 0;
+	  updateScore(0);
+	});
+
+	// Toggle Select/Unselect All for type checkboxes
+	document.getElementById('unselect').addEventListener('click', () => {
+	  const boxes = Array.from(document.querySelectorAll('#type-boxes input[name="qtype"]'));
+	  const allChecked = boxes.length > 0 && boxes.every(cb => cb.checked);
+
+	  if (allChecked) {
+		// All selected -> unselect all
+		boxes.forEach(cb => { cb.checked = false; });
+		document.getElementById('unselect').textContent = 'Select All';
+	  } else {
+		// Not all selected -> select all
+		boxes.forEach(cb => { cb.checked = true; });
+		document.getElementById('unselect').textContent = 'Unselect All';
+	  }
+	});
+
+	window.addEventListener('error', e => console.error('JS error:', e.message, e.filename, e.lineno));
+
+	// Initial load
+	generateSet();
+
+	// Initialize the toggle button label to match current state
+	(() => {
+	  const btn = document.getElementById('unselect');
+	  if (!btn) return;
+	  const boxes = Array.from(document.querySelectorAll('#type-boxes input[name="qtype"]'));
+	  const allChecked = boxes.length > 0 && boxes.every(cb => cb.checked);
+	  btn.textContent = allChecked ? 'Unselect All' : 'Select All';
+	})();
+
+
+  </script>
+</body>
+</html>
